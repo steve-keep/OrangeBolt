@@ -36,7 +36,7 @@ ios/
 └── CapturePlugin/        # Swift: AVFoundation + MediaPipe iOS SDK
 ```
 
-Full architecture, the platform channel contract, and build phases are documented in [`docs/technical-build-doc.md`](docs/technical-build-doc.md). Product requirements live in [`docs/prd.md`](docs/prd.md).
+Full architecture, the platform channel contract, and build phases are documented in [`docs/tech.md`](docs/tech.md). Product requirements live in [`docs/prd.md`](docs/prd.md).
 
 ---
 
