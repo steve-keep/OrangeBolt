@@ -1,328 +1,254 @@
-# Technical Specification & Biomechanical Engine Architecture for an AI-Driven Dynamic Bike Fitting Platform
 
-This document establishes the comprehensive scientific, mathematical, and algorithmic specifications required to develop a production-grade, computer-vision-based dynamic bike fitting application. It translates peer-reviewed biomechanical literature into deterministic software logic, signal processing pipelines, and an automated recommendation engine.
+# Evidence-Based Bicycle Fitting: Measurement Methodology and Validation
 
----
-
-## 1. Scientific Foundations & Target Kinematic Ranges
-
-Traditional bike fitting relied heavily on static anthropometric measurements and manual goniometry. Modern sports biomechanics demonstrates that static postures fail to account for active muscular engagement, functional ankle compliance, and dynamic shifts in pelvic orientation under load. This platform implements a **dynamic-first architecture** parameterized by foundational clinical literature.
-
-### 1.1 The Static-to-Dynamic Translation Matrix
-As isolated by Millour et al. (2020), knee flexion angles measured statically systematically underestimate the actual extension achieved during active pedaling. This is primarily driven by dynamic ankle plantarflexion (heel drop or lift) under load and changes in pelvic tilt.
-
-| Joint Vector / Parameter | Static Target Range (Goniometer) | Dynamic Target Range (AI / Video) | Primary Source Citation | Biomechanical Rationale & Pathomechanics |
-| :--- | :--- | :--- | :--- | :--- |
-| **Knee Flexion at BDC** (Extension Window) | $25.0^\circ - 35.0^\circ$ | $33.0^\circ - 43.0^\circ$ | Holmes et al. (1994)<br>Millour et al. (2020) | **$< 33^\circ$ (Over-extension):** Induces high tension in posterior joint capsule, distal hamstrings, and ACL. Increases risk of tendinopathy.<br>**$> 43^\circ$ (Under-extension):** Drastically increases patellofemoral compressive forces ($F_{pf} = 2F_q \sin(\theta/2)$). Causes anterior knee pain and quadriceps overload. |
-| **Knee Flexion at TDC** (Max Flexion Window) | $110.0^\circ - 115.0^\circ$ | $105.0^\circ - 112.0^\circ$ | Bini et al. (2011) | **$< 105^\circ$:** Causes excessive acute knee flexion, trapping the patella against the femoral groove under high torque. Causes mechanical impingement at hip. |
-| **Ankle Range of Motion** (Total Flexion Arc) | N/A (Static) | $15.0^\circ - 25.0^\circ$ | Ferrer-Roca et al. (2014) | **$> 25^\circ$ (Hyper-compliance):** Indicates the ankle is compensating for incorrect saddle height. Ankle dorsiflexes excessively to mask a low saddle or plantarflexes to mask a high saddle, degrading Gross Efficiency ($GE$). |
-| **Hip Flexion at TDC** | $55.0^\circ - 65.0^\circ$ | $50.0^\circ - 60.0^\circ$ | Bini et al. (2011) | **$< 50^\circ$:** Leads to anterior hip impingement, forcing the lumbar spine to flex to achieve top-of-stroke, destroying core stability and power transfer. |
-
-### 1.2 Mathematical Kinematic Conventions
-Angles are computed using the joint coordinate definitions standard in the International Society of Biomechanics (ISB):
-*   **Knee Flexion ($\theta_k$):** The supplementary angle between the femoral segment vector ($\vec{v}_f$) and the tibial segment vector ($\vec{v}_t$). 
-    $$\theta_k = 180.0^\circ - \arccos\left( \frac{\vec{v}_f \cdot \vec{v}_t}{\|\vec{v}_f\| \|\vec{v}_t\|} \right)$$
-*   An angle of $180^\circ$ represents a perfectly straight leg. Therefore, a lower value indicates a more flexed knee.
+**Prepared for internal review — bike fitting app development**
+**Status: Draft for peer review**
 
 ---
 
-## 2. Anthropometric Predictors & Baseline Estimation
+## 1. Purpose
 
-To boot up the application before dynamic tracking begins, the engine computes static baselines using classical anthropometric models derived from raw inseam measurements ($L_{in}$, measured in millimeters from the ischial tuberosity to the floor).
-
-```
-   [Saddle Top]
-       / \
-      /   \  <- Hamley Distance (1.09 * Lin)
-     /     \
-[BB Center] \
-    |        \
-    |         \
-[Pedal Axle at BDC]
-```
-
-1.  **LeMond Method:** Establishes a baseline distance ($D_{le}$) from the center of the bottom bracket axis to the top configuration surface of the saddle, measured along the seat tube axis:
-    $$D_{le} = 0.883 \times L_{in}$$
-2.  **Hamley Method:** Establishes the baseline distance ($D_{ha}$) from the top surface of the saddle to the center axis of the pedal spindle when the pedal is positioned at its absolute lowest point (Bottom Dead Center, aligned with the seat tube projection):
-    $$D_{ha} = 1.090 \times L_{in}$$
-
-*Application Logic Note:* The system utilizes these formulas to generate the initial bounding boxes and scaling factors for the computer vision engine, allowing the app to flag whether a user's current physical setup deviates wildly from historical baselines before they start pedaling.
+This document summarizes the current peer-reviewed evidence on bicycle fitting biomechanics, with the goal of grounding a mobile bike-fitting application's measurement and recommendation logic in validated science rather than folk methods (e.g., "heel method," "109% of inseam"). It focuses on saddle height/setback, knee flexion angle, measurement standardization, and static vs. dynamic assessment protocols.
 
 ---
 
-## 3. Computer Vision & Pose Estimation Pipeline
+## 2. Background: Why This Matters
 
-The core execution layer captures video input, isolates relevant human and mechanical keypoints, filters high-frequency noise, and normalizes coordinates across the sagittal plane.
+Non-traumatic overuse injuries affect an estimated 52–65% of cyclists, with knee pain being one of the most common complaints, and suboptimal bicycle position is repeatedly identified as a contributing factor (Priego Quesada et al., 2019; Visentini, McDowell, & Pizzari, 2022). Despite decades of study, there has historically been no consensus on how bicycle dimensions or fitting-related kinematics should even be measured — different practitioners measure "saddle height" from different reference points, producing incomparable results across studies and fitting sessions (Bini & Priego-Quesada, 2022).
 
-### 3.1 Hardware & Capture Constraints
-*   **Frame Rate ($f_s$):** $\ge 60\text{ frames per second}$ mandatory; $120\text{ fps}$ preferred. At a cadence of $90\text{ RPM}$, the crank completes a full $360^\circ$ rotation every $666.67\text{ ms}$. At $60\text{ fps}$, a frame occurs every $16.67\text{ ms}$ (accounting for $9^\circ$ of rotation per frame). At $30\text{ fps}$, the spatial resolution drops to $18^\circ$ increments, missing true BDC/TDC extensions.
-*   **Camera Alignment:** The optical axis must be orthogonal to the rider's sagittal plane ($\pm 5^\circ$ parallax tolerance).
-*   **Spatial Resolution:** Minimum $1080\text{p}$ ($1920 \times 1080$).
-
-### 3.2 Biomechanical Keypoint Topology
-The app tracks 5 human landmarks and 3 mechanical landmarks using a fine-tuned deep learning model (e.g., customized YOLOv8-Pose or MediaPipe Pose top-layer).
-
-```
-        (Greater Trochanter - Hip)
-                   o
-                  / \
-                 /   \
-                /     \
-               /       \
-              /         \
-   (Lateral Femoral      o (Lateral Condyle - Knee)
-    Sub-segment)          \
-                           \
-                            \
-                             \
-                              o (Lateral Malleolus - Ankle)
-                             / \
-                            /   o (5th Metatarsophalangeal - Foot)
-                           o
-                    (Pedal Spindle)
-```
-
-1.  **Hip ($P_{hip}$):** Greater trochanter of the femur.
-2.  **Knee ($P_{knee}$):** Lateral femoral condyle.
-3.  **Ankle ($P_{ankle}$):** Lateral malleolus of the fibula.
-4.  **Foot ($P_{foot}$):** Fifth metatarsophalangeal (MTP) joint.
-5.  **Bottom Bracket Center ($P_{bb}$):** Center axis of the bike's crankset spindle.
-6.  **Pedal Spindle ($P_{pedal}$):** Center rotation axis of the pedal body.
-
-### 3.3 Signal Processing & Filtering Pipeline
-Raw coordinates extracted from pose estimation architectures contain high-frequency jitter caused by pixel-level inference variations. The software must process all coordinate streams through a time-series filter before executing geometric equations.
-
-#### Option A: Savitzky-Golay Filter (Preferred for Post-Processing Batch Video)
-Smooths data by fitting local polynomial regressions within a moving window.
-$$\hat{x}_n = \sum_{i=-M}^{M} c_i x_{n+i}$$
-*   *Window size ($2M+1$):* 11 frames.
-*   *Order ($p$):* 3 (cubic). Prevents attenuation of true local maximums/minimums at peak extension.
-
-#### Option B: Linear Kalman Filter (Preferred for Real-Time On-Device Streaming)
-Tracks the state vector $S_t = [x, y, \dot{x}, \dot{y}]^T$ for each keypoint.
-*   **State Transition Model:** $S_t = F S_{t-1} + w_t$
-*   **Measurement Model:** $Z_t = H S_t + v_t$
-*   Where $w_t \sim \mathcal{N}(0, Q)$ represents acceleration noise, and $v_t \sim \mathcal{N}(0, R)$ represents frame-level inference error. Setting $R$ relative to the model's confidence score bounds tracking errors effectively.
+This inconsistency is the core problem an app must solve: **it needs one unambiguous, reproducible definition per measurement**, not just an approximate target number.
 
 ---
 
-## 4. Algorithmic Processing Engine & Phase Detection
+## 3. Primary Evidence: Knee Flexion Angle at Bottom Dead Center (BDC)
 
-The application must automatically segment the continuous pedaling stream into individual revolutions and precisely locate the key kinematic positions: Bottom Dead Center (BDC) and Top Dead Center (TDC).
+The single most validated fit parameter in the literature is **knee flexion angle at the bottom of the pedal stroke (6 o'clock crank position)**.
 
-### 4.1 Programmatic Mechanical Tracking (Virtual Crank Calibration)
-The system automatically maps the location of the Bottom Bracket ($P_{bb}$) without relying on manual user annotation. It achieves this by tracking the continuous circular path of the pedal spindle ($P_{pedal}$) across a minimum of three complete revolutions.
+| Knee flexion at BDC | Interpretation | Associated risk |
+|---|---|---|
+| < 25° | Saddle likely too low | Anterior knee pain, patellofemoral overload, reduced efficiency |
+| 25°–30° | Target range | Recommended range for injury-risk reduction and biomechanical efficiency |
+| 30°–40° | Borderline | Monitor for discomfort |
+| > 40° | Saddle likely too high | Posterior knee/hamstring strain, pelvic rocking, discomfort, increased patellofemoral compressive force |
 
-1.  Collect $N$ frame coordinates of $P_{pedal} = (x_i, y_i)$.
-2.  Fit a standard circle using least-squares regression:
-    $$\min_{x_c, y_c, R} \sum_{i=1}^{N} \left[ (x_i - x_c)^2 + (y_i - y_c)^2 - R^2 \right]^2$$
-3.  Assign the calculated center $(x_c, y_c)$ directly to $P_{bb}$, and assign $R$ to the physical crank arm length ($L_{crank}$).
+**Sources:** Holmes, Pruitt, & Whalen (1994); Bini, Hume, & Croft (2011); Bini & Priego-Quesada (2022).
 
-### 4.2 Dynamic Phase Angle Extraction
-The instantaneous crank angle (phase angle $\phi_t$) is extracted relative to the standard vertical vector:
-$$\phi_t = \text{atan2}\left(y_{pedal, t} - y_{bb}, x_{pedal, t} - x_{bb}\right)$$
+```mermaid
+flowchart TD
+    A[Measure knee flexion angle<br/>at bottom dead center] --> B{Angle value}
+    B -->|"< 25°"| C[Saddle likely too LOW]
+    B -->|"25°–30°"| D[Optimal range]
+    B -->|"30°–40°"| E[Borderline — monitor]
+    B -->|"> 40°"| F[Saddle likely too HIGH]
 
-*   **Top Dead Center (TDC):** $\phi_t = 90.0^\circ$ (or maximum vertical height).
-*   **Bottom Dead Center (BDC):** $\phi_t = 270.0^\circ$ (or minimum vertical height).
+    C --> C1[Risk: anterior knee pain,<br/>patellofemoral overload]
+    D --> D1[Lower injury risk,<br/>better pedaling efficiency]
+    E --> E1[Watch for discomfort<br/>reports over time]
+    F --> F1[Risk: posterior knee strain,<br/>pelvic rocking, hip instability]
 
-### 4.3 Python Kinematic Implementation Engine
-The following production-grade module processes multi-frame coordinate matrices to extract valid kinematic profiles.
-
-```python
-import numpy as np
-from scipy.signal import savgol_filter
-from typing import Dict, List, Any
-
-class BikeFitEngine:
-    def __init__(self, fps: int = 60):
-        self.fps = fps
-        self.window_size = 11  # Must be odd for Savitzky-Golay
-        self.poly_order = 3
-        
-    def smooth_trajectory(self, data: np.ndarray) -> np.ndarray:
-        # Applies a Savitzky-Golay filter to raw (N, 2) spatial coordinate arrays.
-        if len(data) < self.window_size:
-            return data
-        smoothed_x = savgol_filter(data[:, 0], self.window_size, self.poly_order)
-        smoothed_y = savgol_filter(data[:, 1], self.window_size, self.poly_order)
-        return np.column_stack((smoothed_x, smoothed_y))
-
-    @staticmethod
-    def calculate_joint_angle(p_proximal: np.ndarray, p_joint: np.ndarray, p_distal: np.ndarray) -> np.ndarray:
-        # Computes the internal 2D angle between three joints across all frames.
-        vec_prox = p_proximal - p_joint
-        vec_dist = p_distal - p_joint
-        
-        dot_product = np.sum(vec_prox * vec_dist, axis=1)
-        norm_prox = np.linalg.norm(vec_prox, axis=1)
-        norm_dist = np.linalg.norm(vec_dist, axis=1)
-        
-        cos_theta = np.clip(dot_product / (norm_prox * norm_dist), -1.0, 1.0)
-        angle_rad = np.arccos(cos_theta)
-        return np.degrees(angle_rad)
-
-    def process_ride_session(self, raw_keyframes: Dict[str, np.ndarray]) -> Dict[str, Any]:
-        # 1. Signal Smoothing Step
-        smooth_pts = {k: self.smooth_trajectory(v) for k, v in raw_keyframes.items()}
-        
-        # 2. Extract Vector Time Series
-        knee_angles = 180.0 - self.calculate_joint_angle(smooth_pts['hip'], smooth_pts['knee'], smooth_pts['ankle'])
-        hip_angles = self.calculate_joint_angle(smooth_pts['bb'], smooth_pts['hip'], smooth_pts['knee'])
-        ankle_angles = self.calculate_joint_angle(smooth_pts['knee'], smooth_pts['ankle'], smooth_pts['foot'])
-        
-        # 3. Calculate Crank Phase Angles to isolate BDC and TDC
-        crank_vectors = smooth_pts['pedal'] - smooth_pts['bb']
-        phase_angles = np.arctan2(crank_vectors[:, 1], crank_vectors[:, 0])
-        
-        bdc_indices = []
-        tdc_indices = []
-        
-        for i in range(1, len(phase_angles) - 1):
-            if smooth_pts['pedal'][i, 1] > smooth_pts['pedal'][i-1, 1] and smooth_pts['pedal'][i, 1] > smooth_pts['pedal'][i+1, 1]:
-                bdc_indices.append(i)
-            if smooth_pts['pedal'][i, 1] < smooth_pts['pedal'][i-1, 1] and smooth_pts['pedal'][i, 1] < smooth_pts['pedal'][i+1, 1]:
-                tdc_indices.append(i)
-                
-        return {
-            "metrics": {
-                "dynamic_knee_flexion_bdc": float(np.mean(knee_angles[bdc_indices])) if bdc_indices else 0.0,
-                "dynamic_knee_flexion_tdc": float(np.mean(knee_angles[tdc_indices])) if tdc_indices else 0.0,
-                "dynamic_hip_flexion_tdc": float(np.mean(hip_angles[tdc_indices])) if tdc_indices else 0.0,
-                "ankle_rom_amplitude": float(np.ptp(ankle_angles)) if len(ankle_angles) > 0 else 0.0
-            },
-            "raw_arrays": {
-                "knee_angles": knee_angles,
-                "hip_angles": hip_angles,
-                "ankle_angles": ankle_angles
-            }
-        }
+    C1 --> G[Recommend: raise saddle<br/>in small increments]
+    F1 --> H[Recommend: lower saddle<br/>in small increments]
+    D1 --> I[No change recommended]
 ```
 
 ---
 
-## 5. Expert Rule System & Recommendation Engine
+## 4. Standardized Measurement Protocol (2024 International Consensus)
 
-The recommendation layer evaluates calculations against targeted clinical values and triggers physical adjustments based on standard mechanical steps.
+A 2024 Delphi consensus study — the most direct and current methodological authority available — brought together 14 international experts in cycling biomechanics and bike fitting to standardize exactly how bicycle dimensions and kinematic data should be measured (Priego-Quesada et al., 2024). This should be treated as the **primary specification** for the app's data model.
 
-### 5.1 Step-by-Step Decision Matrix
+### 4.1 Bicycle set-up dimension definitions (consensus-approved)
 
-```
-                 [Check Knee Flexion at BDC]
-                         /    |    \
-                        /     |     \
-          < 33° (Low Saddle)  |  > 43° (High Saddle)
-                      /  33°-43° (Optimal) \
-                     /        |             \
-      [Raise Saddle]          |           [Lower Saddle]
-                              v
-                [Check Ankle ROM Compliance]
-                            /   \
-                           /     \
-             > 25° (Unstable)     < 15° (Rigid)
-                         /         \
-    [Lower Saddle / Adjust Cleat]   [Check Fore/Aft KOPS]
-```
+| Dimension | Definition |
+|---|---|
+| **Saddle height** | Shortest distance from the ischial tuberosity contact point on the saddle to the center of the bottom bracket, **plus** crank arm length |
+| **Saddle setback** | Horizontal distance from the ischial tuberosity contact point to the center of the bottom bracket, plus crank arm length |
+| **Effective seat tube angle** | Angle between a horizontal line through the bottom bracket center and the line from the bottom bracket to the saddle measurement point |
+| **Crank length** | Distance from bottom bracket center to pedal axis center |
+| **Vertical handlebar–saddle difference** | Vertical distance from the saddle reference point to the handlebar clamping point (or stem/bar intersection for integrated bars) |
+| **Diagonal handlebar–saddle distance** | Straight-line distance between the saddle reference point and the handlebar clamping point |
 
-The system evaluates metrics in a strict cascading order. It prioritizes vertical adjustments over horizontal adjustments to ensure proper structural load distribution.
+> Note: If the ischial tuberosity contact point can't be located precisely (a real constraint for a camera-based app), the consensus permits falling back to the saddle's widest point, or failing that, its geometric center — but the app must **record which reference point was used**, since results aren't directly comparable across methods.
 
-#### Rule Block 1: Saddle Height Optimization
-*   **Condition:** `dynamic_knee_flexion_bdc` $< 33.0^\circ$
-    *   *Classification:* Over-extension / Saddle Excessively High.
-    *   *Action Engine:* Output: `"Decrease physical saddle height."`
-    *   *Correction Delta Calculation ($C_h$):* 
-        $$C_h = L_{leg} \times \left( \cos(\theta_{target}) - \cos(\theta_{current}) \right)$$
-        *Approximation:* Lower saddle by $5\text{ mm}$ increments for every $1.5^\circ$ below target threshold.
-*   **Condition:** `dynamic_knee_flexion_bdc` $> 43.0^\circ$
-    *   *Classification:* Under-extension / Saddle Excessively Low.
-    *   *Action Engine:* Output: `"Increase physical saddle height."`
-    *   *Approximation:* Raise saddle by $5\text{ mm}$ increments for every $1.5^\circ$ above target threshold.
+```mermaid
+flowchart LR
+    BB[Bottom Bracket Center] -->|shortest distance| SP[Saddle Reference Point]
+    SP -->|"+ crank arm length"| SH[True Saddle Height]
 
-#### Rule Block 2: Fore/Aft Position Estimation (Knee Over Pedal Spindle - KOPS equivalent)
-*   **Condition:** Absolute horizontal displacement between $P_{knee}$ and $P_{pedal}$ at a 3 o'clock crank position ($\phi_t = 0^\circ$) yields $\Delta x > 15\text{ mm}$ (forward).
-    *   *Classification:* Excessive forward knee tracking.
-    *   *Action Engine:* Output: `"Shift saddle backward horizontally along the rails."`
-*   **Condition:** $\Delta x < -10\text{ mm}$ (backward relative to pedal spindle axis).
-    *   *Classification:* Deficient forward tracking.
-    *   *Action Engine:* Output: `"Shift saddle forward horizontally along the rails."`
+    BB -->|horizontal distance| SP2[Saddle Reference Point]
+    SP2 -->|"+ crank arm length"| SS[True Saddle Setback]
 
-#### Rule Block 3: Ankle Mechanics Verification
-*   **Condition:** `ankle_rom_amplitude` $> 25.0^\circ$ AND `dynamic_knee_flexion_bdc` within normal limits.
-    *   *Classification:* Hypermobile compensation pattern.
-    *   *Interpretation:* The rider is using an aggressive heel-drop or toe-point strategy to artificially smooth out an incorrect saddle position.
-    *   *Action Engine:* Output: `"Saddle height may be unstable. Reduce saddle height by 3mm and re-verify ankle flexion range."`
-
----
-
-## 6. Implementation Architecture & Data Formats
-
-To maintain decoupling between the data processing layers, the engine parses video data into standard JSON schemas.
-
-### 6.1 Input Frame Payload JSON Schema
-```json
-{
-  "session_id": "usr_948281_fit_002",
-  "metadata": {
-    "capture_fps": 60,
-    "resolution_width": 1920,
-    "resolution_height": 1080
-  },
-  "frames": [
-    {
-      "frame_index": 0,
-      "timestamp_ms": 0.0,
-      "keypoints": {
-        "hip":   {"x": 921.4, "y": 342.1, "confidence": 0.98},
-        "knee":  {"x": 1054.2, "y": 510.5, "confidence": 0.97},
-        "ankle": {"x": 988.1, "y": 812.3, "confidence": 0.99},
-        "foot":  {"x": 1042.8, "y": 866.0, "confidence": 0.94},
-        "pedal": {"x": 1012.3, "y": 855.1, "confidence": 0.91},
-        "bb":    {"x": 915.0, "y": 680.2, "confidence": 0.99}
-      }
-    }
-  ]
-}
+    subgraph "Saddle Reference Point priority"
+    direction TB
+    P1["1. Ischial tuberosity contact point (preferred)"]
+    P2["2. Widest point of saddle (fallback)"]
+    P3["3. Geometric center of saddle (last resort)"]
+    P1 -.-> P2 -.-> P3
+    end
 ```
 
-### 6.2 Output Fit Diagnosis JSON Schema
-```json
-{
-  "session_id": "usr_948281_fit_002",
-  "status": "ANALYSIS_COMPLETE",
-  "computed_biometrics": {
-    "mean_knee_flexion_bdc_deg": 31.2,
-    "mean_knee_flexion_tdc_deg": 108.4,
-    "mean_hip_flexion_tdc_deg": 54.1,
-    "ankle_rom_total_deg": 18.3
-  },
-  "diagnostics": {
-    "saddle_height": {
-      "status": "CRITICAL_OVER_EXTENSION",
-      "deviation_degrees": -1.8,
-      "recommendation": "Decrease physical saddle height by approximately 6-8mm."
-    },
-    "fore_aft": {
-      "status": "OPTIMAL",
-      "deviation_mm": 2.1,
-      "recommendation": "Maintain horizontal configuration."
-    }
-  }
-}
+### 4.2 Kinematic data collection protocol (consensus-approved)
+
+| Requirement | Specification |
+|---|---|
+| Warm-up | Assessed after warm-up; ride at target intensity/cadence for ≥ 2 min before capture (≥ 30 s minimum for high-intensity efforts) |
+| Assessment type | **Dynamic preferred over static** — static postures don't reliably represent on-bike movement patterns |
+| Camera/method | 3D preferred; 2D acceptable if limitations (joint-center estimation error, parallax) are disclosed |
+| Angle method | Knee flexion at BDC via the 6 o'clock crank-position method, unless another method is explicitly reported |
+| Body coverage | Not just the knee — ankle, knee, and hip at minimum; ideally full body (head, trunk, hand position) |
+| Cycle sampling | Report number of pedal cycles averaged (e.g., "mean of 10 cycles") |
+| Data normalization | Normalize by crank angular position (0°–360°), not time, when comparing across trials |
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant App as App (Camera Capture)
+    participant CV as Pose/Landmark Pipeline
+    participant Calc as Angle Calculator
+    participant Rec as Recommendation Engine
+
+    U->>App: Mount phone, start ride
+    App->>U: Prompt 2 min warm-up at target cadence
+    Note over App: Dynamic assessment required —<br/>static pose insufficient (consensus 2024)
+    App->>CV: Record ≥10 pedal cycles of video
+    CV->>Calc: Extract hip/knee/ankle landmarks per frame
+    Calc->>Calc: Identify BDC (6 o'clock crank angle) per cycle
+    Calc->>Calc: Average knee flexion angle across cycles
+    Calc->>Rec: Mean knee flexion angle + variance
+    Rec->>Rec: Compare to 25°–30° target range
+    Rec->>U: Recommend saddle height adjustment (mm) + confidence
 ```
 
 ---
 
-## 7. Development Methodology & QA Verification
+## 5. Static vs. Dynamic Assessment — Why It Matters for App Design
 
-Given the structural health impact of automated physical fit changes, developers must apply standard Test-Driven Development (TDD) constraints to the application's calculations.
+A key design decision for the app is whether to rely on static goniometer-style measurement (e.g., user stands still, phone measures leg angle) or dynamic in-motion video capture.
 
-1.  **Kinematic Regression Datasets:** Maintain a testing array containing pre-calculated coordinate sets where the output angles are known mathematically down to the decimal. Any code updates must pass these test sets within a tolerance of $\epsilon < 0.001^\circ$.
-2.  **Outlier Mitigation:** If the frame-level tracking confidence drop drops below $0.85$ across more than 4 consecutive frames, the system must pause calculations, flag a tracking error to the user, and prompt them to improve the lighting conditions or remove loose clothing.
-3.  **UI/UX Implementation Note:** Keep the feedback interface clear, structured, and free of extraneous visual elements. Display calculated metrics against high-contrast, easy-to-read ranges, and present adjustments as discrete, step-by-step numbers to prevent users from over-correcting.
+The evidence favors dynamic assessment:
+
+- Dynamic assessment is explicitly encouraged in the 2024 consensus because it better reflects actual on-bike movement patterns than static posture checks (Priego-Quesada et al., 2024).
+- A prior comparison of static knee-angle adjustment against dynamic methods found meaningful differences between the two approaches, including a documented bias of roughly 11° in knee flexion when comparing raw dynamic angles to statically-normalized angles (Priego Quesada, Quesada, Jacques, Bini, & Carpes, 2016, as cited in the 2024 consensus).
+- Millour, Duc, Puel, & Bertucci (2020) directly compared static and dynamic knee-kinematics methods for determining optimal saddle height and is one of the few studies to quantify this gap empirically.
+
+**Implication for the app:** a "quick static check" mode is acceptable as a rough first pass, but the primary recommendation engine should be built on video captured while the rider is actually pedaling at representative intensity — not a single still frame.
 
 ---
 
-## 8. Bibliography & References
-*   **Holmes, J. C., Pruitt, A. L., & Whalen, N. J. (1994).** Lower extremity overuse in bicycling. *Clinics in Sports Medicine*, 13(1), 187-205.
-*   **Bini, R., Hume, P. A., & Croft, J. L. (2011).** Effects of bicycle saddle height on knee injury risk and cycling performance. *Sports Medicine*, 41(6), 463-476.
-*   **Ferrer-Roca, V., Bescós, R., Roig, A., Galilea, P., Valero, O., & García-López, J. (2014).** Acute effects of small changes in bicycle saddle height on gross efficiency and lower limb kinematics. *Journal of Strength and Conditioning Research*, 28(3), 784-791.
-*   **Millour, G., Duc, S., Puel, F., & Bertucci, W. (2020).** Comparison of static and dynamic methods based on knee kinematics to determine optimal saddle height in cycling. *Acta of Bioengineering and Biomechanics*, 22(2), 51-57.
+## 6. Validity of Camera-Based (2D) Measurement
+
+Since a mobile app will almost certainly rely on a single phone camera rather than a multi-camera 3D motion capture lab, it's important to be explicit about the accuracy tradeoff being made.
+
+- 3D kinematic measurement is preferred where available; 2D is acceptable **only if its limitations are disclosed** — chiefly, difficulty precisely locating joint centers from a 2D image, and parallax error from a single camera angle (Priego-Quesada et al., 2024).
+- Fonda, Sarabon, & Li (2014) directly assessed the validity and reliability of different kinematic methods used for bike fitting, providing a relevant benchmark for what error margins a single-camera 2D system should expect relative to gold-standard motion capture.
+
+**Implication for the app:** report a margin of error alongside any angle measurement, encourage a consistent camera placement (perpendicular to the sagittal plane, fixed distance) to minimize parallax, and consider surfacing "confidence" rather than a bare number to the user.
+
+---
+
+## 7. Alternative: Equation-Based Estimation (No Camera Required)
+
+For users without a camera-capture setup, or as a fast starting estimate before dynamic refinement, a validated equation-based approach exists:
+
+Gatti, Keir, Noseworthy, Beauchamp, & Maly (2022) derived equations to prescribe saddle height from desired joint kinematics and known bicycle geometry (crank length, seat tube angle, etc.), rather than requiring motion capture at all. This gives the app a legitimate "quick estimate from body measurements" mode that isn't just a folk heuristic — it's derived from the same underlying kinematic targets (25°–30° knee flexion) used elsewhere in this document.
+
+```mermaid
+flowchart TD
+    Start([User opens app]) --> Q{Camera capture<br/>available/wanted?}
+    Q -->|No| Eq[Equation-based estimate<br/>Gatti et al. 2022<br/>from inseam + bike geometry]
+    Q -->|Yes| Dyn[Dynamic video capture<br/>Priego-Quesada et al. 2024 protocol]
+
+    Eq --> Est[Initial saddle height estimate]
+    Dyn --> Meas[Measured knee flexion at BDC]
+
+    Est --> Refine{User later captures<br/>video?}
+    Refine -->|Yes| Dyn
+    Refine -->|No| Out1[Deliver estimate with<br/>'unverified — refine with video' flag]
+
+    Meas --> Compare{25°–30° range?}
+    Compare -->|Yes| Out2[Confirm current fit]
+    Compare -->|No| Out3[Recommend adjustment,<br/>re-measure after change]
+```
+
+---
+
+## 8. Proposed Reference Architecture
+
+```mermaid
+flowchart TB
+    subgraph Input Layer
+        A1[Body measurements<br/>inseam, torso, arm length]
+        A2[Bicycle geometry<br/>crank length, seat tube angle]
+        A3[Video capture<br/>≥10 pedal cycles, warmed up]
+    end
+
+    subgraph Processing Layer
+        B1[Equation-based estimator<br/>Gatti et al. 2022]
+        B2[Pose landmark extraction]
+        B3[BDC detection<br/>6 o'clock crank method]
+        B4[Angle calculation<br/>hip / knee / ankle]
+    end
+
+    subgraph Evidence Layer
+        C1["Target: 25°–30° knee flexion at BDC<br/>(Bini et al. 2011; Bini & Priego-Quesada 2022)"]
+        C2["Measurement definitions<br/>(Priego-Quesada et al. 2024 consensus)"]
+    end
+
+    subgraph Output Layer
+        D1[Fit recommendation + confidence]
+        D2[Adjustment in mm]
+        D3[Reference-point disclosure<br/>for reproducibility]
+    end
+
+    A1 --> B1
+    A2 --> B1
+    A3 --> B2 --> B3 --> B4
+    B1 --> D1
+    B4 --> D1
+    C1 --> D1
+    C2 --> D3
+    D1 --> D2
+```
+
+---
+
+## 9. Summary Recommendations for App Implementation
+
+1. **Adopt the 2024 Delphi consensus definitions verbatim** for saddle height, setback, and handlebar-relative measurements — this is the closest thing the field has to a standard, and using it makes the app's output comparable to professional fitting literature.
+2. **Target 25°–30° knee flexion at BDC** as the primary saddle-height signal, flagging >40° as a discomfort/injury risk warning per Bini et al. (2011) and the 2022 update.
+3. **Default to dynamic (in-motion) capture**, not static posture, with a required ≥2-minute warm-up before measurement, per the 2024 consensus protocol.
+4. **Disclose 2D measurement error** to the user rather than presenting a false-precision single number; consider a confidence interval or qualitative confidence band.
+5. **Offer an equation-based quick estimate** (Gatti et al., 2022) as a low-friction entry point, clearly labeled as provisional pending dynamic verification.
+6. **Log the reference point used** (ischial tuberosity vs. saddle-center fallback) for every measurement, since this affects reproducibility and any future comparison to fitting literature.
+
+---
+
+## 10. Reference List
+
+Bini, R., Hume, P. A., & Croft, J. L. (2011). Effects of bicycle saddle height on knee injury risk and cycling performance. *Sports Medicine, 41*(6), 463–476. https://doi.org/10.2165/11588740-000000000-00000
+
+Bini, R., & Priego-Quesada, J. (2022). Methods to determine saddle height in cycling and implications of changes in saddle height in performance and injury risk: A systematic review. *Journal of Sports Sciences, 40*(4), 386–400. https://doi.org/10.1080/02640414.2021.1994727
+
+Ferrer-Roca, V., Bescós, R., Roig, A., Galilea, P., Valero, O., & García-López, J. (2014). Acute effects of small changes in bicycle saddle height on gross efficiency and lower limb kinematics. *Journal of Strength and Conditioning Research, 28*(3), 784–791.
+
+Fonda, B., Sarabon, N., & Li, F.-X. (2014). Validity and reliability of different kinematics methods used for bike fitting. *Journal of Sports Sciences, 32*(10), 940–946. https://doi.org/10.1080/02640414.2013.868919
+
+Gatti, A. A., Keir, P. J., Noseworthy, M. D., Beauchamp, M. K., & Maly, M. R. (2022). Equations to prescribe bicycle saddle height based on desired joint kinematics and bicycle geometry. *European Journal of Sport Science, 22*(3), 344–353. https://doi.org/10.1080/17461391.2021.1902570
+
+Holmes, J. C., Pruitt, A. L., & Whalen, N. J. (1994). Lower extremity overuse in bicycling. *Clinics in Sports Medicine, 13*(1), 187–205.
+
+Millour, G., Duc, S., Puel, F., & Bertucci, W. (2020). Comparison of static and dynamic methods based on knee kinematics to determine optimal saddle height in cycling. *Acta of Bioengineering and Biomechanics, 22*(2), 51–57.
+
+Priego Quesada, J. I., Kerr, Z. Y., Bertucci, W. M., & Carpes, F. P. (2019). A retrospective international study on factors associated with injury, discomfort and pain perception among cyclists. *PLoS ONE, 14*(1), e0211197. https://doi.org/10.1371/journal.pone.0211197
+
+Priego-Quesada, J. I., Arkesteijn, M., Bertucci, W., Bini, R. R., Carpes, F. P., Diefenthaeler, F., Dorel, S., Fonda, B., Gatti, A. A., Holliday, W., Janssen, I., López Elvira, J. L., Millour, G., Perez-Soriano, P., Swart, J., Visentini, P., Zhang, S., & Encarnación-Martínez, A. (2024). Bicycle set-up dimensions and cycling kinematics: A consensus statement using Delphi methodology. *Sports Medicine, 54*(11), 2701–2715. https://doi.org/10.1007/s40279-024-02100-6
+
+Visentini, P. J., McDowell, A. H., & Pizzari, T. (2022). Factors associated with overuse injury in cyclists: A systematic review. *Journal of Science and Medicine in Sport, 25*(5), 391–398. https://doi.org/10.1016/j.jsams.2021.12.008
+
+---
+
+## 11. Open Questions for Reviewer
+
+- Should the app attempt hip and ankle angle tracking in v1, or ship knee-only and add full-body kinematics later (consensus recommends full-body but knee is the best-validated single signal)?
+- Is single-camera 2D sufficient for a consumer release, or should the roadmap include a dual-camera/depth-sensor mode to approach 3D-level validity?
+- What warm-up/capture UX enforces the ≥2-minute pre-capture requirement without frustrating users?
